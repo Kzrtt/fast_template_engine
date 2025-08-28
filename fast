@@ -1,0 +1,49 @@
+#!/usr/bin/env php
+<?php
+$ROOT = realpath(__DIR__) ?: __DIR__;
+$DS   = DIRECTORY_SEPARATOR;
+$join = fn(...$p) => preg_replace('#[\\/]+#', $DS, implode($DS, array_map(fn($s)=>trim($s, "/\\ "), $p)));
+$VIEWS = $join($ROOT, 'views');
+
+if ($argc < 2) {
+    fwrite(STDERR, "Uso: php fast nome/da/view\n");
+    exit(1);
+}
+
+$input = trim($argv[1], "/\\ ");
+$input = preg_replace('#[\\/]+#', '/', $input);
+$parts = explode('/', $input);
+$base  = preg_replace('/\.php$/i', '', array_pop($parts));
+
+if (!str_starts_with($base, "⚡")) { // requer PHP 8; se quiser retro, troca por substr(...) === "⚡"
+    $base = "⚡" . $base;
+}
+
+$dir = $parts ? $join($VIEWS, implode($DS, $parts)) : $VIEWS;
+@mkdir($dir, 0777, true);
+
+$target = $join($dir, $base . '.fast.php');
+if (is_file($target)) {
+    fwrite(STDERR, "Já existe: $target\n");
+    exit(2);
+}
+
+$boiler = <<<'HTML'
+<h1>Olá, {{ $title ?? 'Nova View' }}</h1>
+
+@component('button', ['name' => 'salvar', 'variant' => 'primary'])
+  Confirmar operação?
+@endcomponent
+
+@if (!empty($itens))
+  @foreach ($itens as $i)
+    <div>{{ $i }}</div>
+  @endforeach
+@else
+  <p>Sem itens.</p>
+@endif
+
+HTML;
+
+file_put_contents($target, $boiler);
+echo "Criado: $target\n";
