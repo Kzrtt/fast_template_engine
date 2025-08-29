@@ -1,49 +1,154 @@
 #!/usr/bin/env php
 <?php
+// CLI "fast" — corrigido: usa <<<EOL e evita interpolação inválida em heredoc
+
 $ROOT = realpath(__DIR__) ?: __DIR__;
 $DS   = DIRECTORY_SEPARATOR;
 $join = fn(...$p) => preg_replace('#[\\/]+#', $DS, implode($DS, array_map(fn($s)=>trim($s, "/\\ "), $p)));
-$VIEWS = $join($ROOT, 'views');
 
-if ($argc < 2) {
-    fwrite(STDERR, "Uso: php fast nome/da/view\n");
+$VIEWS = $join($ROOT, 'views');
+$CORE  = $join($ROOT, 'core');
+
+function ends_with(string $s, string $suffix): bool {
+    $len = strlen($suffix);
+    if ($len === 0) return true;
+    return substr($s, -$len) === $suffix;
+}
+function starts_with(string $s, string $prefix): bool {
+    return substr($s, 0, strlen($prefix)) === $prefix;
+}
+
+$args = $argv;
+array_shift($args);
+
+if (empty($args)) {
+    fwrite(STDERR, "Uso: php fast <path>|warmup [--mfc] [--with-test]\n");
     exit(1);
 }
 
-$input = trim($argv[1], "/\\ ");
-$input = preg_replace('#[\\/]+#', '/', $input);
-$parts = explode('/', $input);
-$base  = preg_replace('/\.php$/i', '', array_pop($parts));
+$cmd = $args[0] ?? null;
 
-if (!str_starts_with($base, "⚡")) { // requer PHP 8; se quiser retro, troca por substr(...) === "⚡"
-    $base = "⚡" . $base;
+/* ---- Warmup (pré-compila todas as views que precisam) ---- */
+if ($cmd === 'warmup') {
+    $CACHE = $join($ROOT, 'cache', 'views');
+
+    require_once $CORE.'/ComponentEngine.php';
+    require_once $CORE.'/TemplateEngine.php';
+    require_once $CORE.'/FastRuntime.php';
+
+    $engine = new ComponentEngine($join($ROOT, 'components'));
+    FastRuntime::boot($engine);
+    $tpl = new TemplateEngine($engine, $CACHE);
+
+    $rii = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($VIEWS));
+    $n = 0;
+    foreach ($rii as $f) {
+        if ($f->isDir()) continue;
+        $path = $f->getPathname();
+        $base = $f->getBasename();
+
+        $isFast = ends_with($path, '.fast.php') || starts_with($base, '⚡');
+
+        $src = @file_get_contents($path) ?: '';
+        $plain = preg_replace('/<\?(?:php|=)?[\s\S]*?\?>/i', '', $src);
+        $hasDir = (bool)preg_match('/@component\s*\(|@if\s*\(|@elseif\s*\(|@foreach\s*\(|\{\{/', $plain);
+
+        if ($isFast || $hasDir) {
+            $tpl->renderAuto($path, [], false);
+            $n++;
+        }
+    }
+    echo "Warmup: $n views compiladas.\n";
+    exit(0);
 }
 
+/* ---- Gerador de view ---- */
+$path = null; $mfc = false; $withTest = false;
+foreach ($args as $i => $a) {
+    if ($i === 0) { $path = $a; continue; }
+    if ($a === '--mfc') { $mfc = true; continue; }
+    if ($a === '--with-test') { $withTest = true; continue; }
+}
+
+if ($path === null) {
+    fwrite(STDERR, "Erro: informe o caminho (ex.: todos/new)\n");
+    exit(1);
+}
+
+$path = preg_replace('#[\\/]+#', '/', trim($path, "/\\ "));
+$parts = explode('/', $path);
+$base  = preg_replace('/\.php$/i', '', array_pop($parts)); // ex.: "new"
+$subPath = $parts ? implode('/', $parts).'/' : '';         // ex.: "todos/"
+
+/* MFC: cria pasta ⚡<base> com <base>.fast.php + <base>.js (+ teste opcional) */
+if ($mfc) {
+    $dir = $parts ? $join($VIEWS, implode($DS, $parts), '⚡' . $base) : $join($VIEWS, '⚡' . $base);
+    @mkdir($dir, 0777, true);
+
+    $fastFile = $join($dir, $base . '.fast.php');
+    $jsFile   = $join($dir, $base . '.js');
+    $testFile = $join($dir, $base . '.test.php');
+
+    if (file_exists($fastFile)) { fwrite(STDERR, "Já existe: $fastFile\n"); exit(2); }
+
+    // <<<EOL com interpolação válida: usamos $base e $subPath já preparados.
+    // Para manter {{ $title }} no template, escapamos o '$' como '\$'.
+    $fastTpl = <<<EOL
+<?php
+// MOCK
+\$title = ucfirst('{$base}');
+?>
+<style>
+  body{font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,Ubuntu,Arial;margin:0;background:#0f172a;color:#e2e8f0}
+  .wrap{max-width:740px;margin:40px auto;padding:24px;background:#111827;border:1px solid #1f2937;border-radius:16px}
+  .btn{display:inline-flex;align-items:center;gap:.5rem;border-radius:12px;padding:.55rem .9rem;border:1px solid #334155;color:#e2e8f0;text-decoration:none}
+  .btn:hover{background:#0b1220}
+</style>
+
+<div class="wrap">
+  <h1>{{ \$title }}</h1>
+  <p>Página MFC: pasta <code>⚡{$base}</code> com <code>{$base}.fast.php</code> e <code>{$base}.js</code>.</p>
+
+  @component('button', ['href' => '/', 'variant' => 'ghost']) Voltar à Home @endcomponent
+</div>
+
+<script src="/views/{$subPath}⚡{$base}/{$base}.js" defer></script>
+EOL;
+
+    $jsTpl = <<<EOL
+// {$base}.js — script da página (MFC)
+document.addEventListener('DOMContentLoaded', () => {
+  console.log('[MFC] {$base}.js carregado');
+});
+EOL;
+
+    $testTpl = <<<EOL
+<?php
+// {$base}.test.php — exemplo de teste (não acessível por HTTP)
+assert(true === true);
+EOL;
+
+    file_put_contents($fastFile, $fastTpl);
+    file_put_contents($jsFile, $jsTpl);
+
+    if ($withTest) {
+        file_put_contents($testFile, $testTpl);
+    }
+
+    echo "Criado:\n - $fastFile\n - $jsFile\n" . ($withTest ? " - $testFile\n" : "");
+    exit(0);
+}
+
+/* Modo clássico (arquivo único ⚡<base>.fast.php) */
 $dir = $parts ? $join($VIEWS, implode($DS, $parts)) : $VIEWS;
 @mkdir($dir, 0777, true);
+$target = $join($dir, '⚡' . $base . '.fast.php');
+if (file_exists($target)) { fwrite(STDERR, "Já existe: $target\n"); exit(2); }
 
-$target = $join($dir, $base . '.fast.php');
-if (is_file($target)) {
-    fwrite(STDERR, "Já existe: $target\n");
-    exit(2);
-}
-
-$boiler = <<<'HTML'
-<h1>Olá, {{ $title ?? 'Nova View' }}</h1>
-
-@component('button', ['name' => 'salvar', 'variant' => 'primary'])
-  Confirmar operação?
-@endcomponent
-
-@if (!empty($itens))
-  @foreach ($itens as $i)
-    <div>{{ $i }}</div>
-  @endforeach
-@else
-  <p>Sem itens.</p>
-@endif
-
-HTML;
+$boiler = <<<EOL
+<h1>Nova View</h1>
+<p>Edite este arquivo para começar.</p>
+EOL;
 
 file_put_contents($target, $boiler);
 echo "Criado: $target\n";

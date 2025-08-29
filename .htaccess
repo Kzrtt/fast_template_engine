@@ -1,25 +1,35 @@
-# Carrega o middleware (mod_php). Se usar CGI/FastCGI, remova aqui e use .user.ini.
-php_value auto_prepend_file "F:/xampp/htdocs/fast_template_engine/core/fast_middleware.php"
+# --- MANTER o middleware via mod_php ---
+<IfModule mod_php.c>
+  php_value auto_prepend_file "F:/xampp/htdocs/fast_template_engine/core/fast_middleware.php"
+</IfModule>
 
 RewriteEngine On
-Options -Multiviews
-Options -Indexes
-AddDefaultCharset UTF-8
+# Se o projeto estiver em subpasta (ex.: /fast_template_engine), descomente e ajuste:
+# RewriteBase /fast_template_engine/
 
-# BLOQUEIA acesso DIRETO a /views e /components (mas permite reescritas internas)
-RewriteCond %{THE_REQUEST} \s/+fast_template_engine/+views[^\s]* [NC]
-RewriteRule ^views/ - [F]
-RewriteCond %{THE_REQUEST} \s/+fast_template_engine/+components[^\s]* [NC]
-RewriteRule ^components/ - [F]
-
-# ROTAS (vêm ANTES do teste -f/-d)
-RewriteRule ^$                 views/⚡home.fast.php         [L]
-RewriteRule ^about/?$          views/⚡about.fast.php        [L]
-RewriteRule ^todos/?$          views/todos/⚡index.fast.php  [L]
-RewriteRule ^todos/new/?$      views/todos/⚡new.fast.php    [L]
-RewriteRule ^todos/show/?$     views/todos/⚡show.fast.php   [QSA,L]
-
-# Se arquivo/pasta físico existir (ex.: /assets/...), sirva direto
-RewriteCond %{REQUEST_FILENAME} -f [OR]
-RewriteCond %{REQUEST_FILENAME} -d
+# 0) Arquivos reais (css/js/img/etc.) direto
+RewriteCond %{REQUEST_FILENAME} -f
 RewriteRule ^ - [L]
+
+# -------------------- ROTAS ESPECÍFICAS --------------------
+
+# Home (arquivo com ⚡ direto)
+RewriteRule ^$                           views/⚡home.fast.php                 [L]
+
+# Página “about” (arquivo com ⚡ direto)
+RewriteRule ^about/?$                    views/⚡about.fast.php                [L]
+
+# Todos (páginas com pasta "todos/" e arquivos com ⚡)
+RewriteRule ^todos/?$                    views/todos/⚡index.fast.php          [L]
+RewriteRule ^todos/new/?$                views/todos/⚡new.fast.php            [L]
+RewriteRule ^todos/show/?$               views/todos/⚡show.fast.php           [L]
+
+# --- "teste" em três formatos diferentes ---
+# 1) Pasta COM raio (MFC): /teste-mfc -> views/⚡teste/teste.fast.php
+RewriteRule ^teste-mfc/?$                views/⚡teste/teste.fast.php          [L]
+
+# 2) Pasta SEM raio: /teste -> views/teste/teste.fast.php
+RewriteRule ^teste/?$                    views/teste/teste.fast.php           [L]
+
+# 3) Arquivo COM raio direto: /teste-raio -> views/⚡teste.fast.php
+RewriteRule ^teste-raio/?$               views/⚡teste.fast.php                [L]

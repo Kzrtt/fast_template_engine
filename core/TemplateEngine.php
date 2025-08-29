@@ -1,4 +1,5 @@
 <?php
+// core/TemplateEngine.php
 final class TemplateEngine
 {
     public function __construct(
@@ -17,6 +18,11 @@ final class TemplateEngine
         }
 
         if ($this->isFastTemplate($viewPath) || $this->shouldCompile($src)) {
+            if ($this->cacheDir) {
+                $compiledPath = $this->ensureCompiled($viewPath, $src);
+                return $this->includeIsolated($compiledPath, $ctx, $print);
+            }
+            // DEV fallback (temp file)
             $compiled = $this->compile($src);
             $tmp = $this->writeTemp($compiled);
             try {
@@ -39,8 +45,7 @@ final class TemplateEngine
     private function startsWithBolt(string $path): bool
     {
         $base = basename($path);
-        $bolt = "⚡";
-        return substr($base, 0, strlen($bolt)) === $bolt;
+        return substr($base, 0, strlen("⚡")) === "⚡";
     }
 
     private function endsWith(string $s, string $suffix): bool
@@ -56,9 +61,6 @@ final class TemplateEngine
         return (bool) preg_match('/@component\s*\(|@if\s*\(|@elseif\s*\(|@foreach\s*\(|\{\{/', $plain);
     }
 
-    /**
-     * Remove blocos PHP e retorna apenas o “HTML”/texto.
-     */
     private function stripPhpBlocks(string $src): string
     {
         $out = '';
@@ -68,10 +70,6 @@ final class TemplateEngine
         return $out;
     }
 
-    /**
-     * Divide o fonte em segmentos [isPhp(bool), chunk(string)]
-     * preservando os delimitadores e conteúdo.
-     */
     private function splitPhpSegments(string $src): array
     {
         $segments = [];
@@ -88,7 +86,6 @@ final class TemplateEngine
             }
             $closePos = strpos($src, '?>', $openPos + 2);
             if ($closePos === false) {
-                // bloco PHP aberto até o fim
                 $segments[] = [true, substr($src, $openPos)];
                 break;
             }
@@ -102,8 +99,9 @@ final class TemplateEngine
 
     public function compile(string $src): string
     {
-        $src = $this->compileComponentBlocks($src);   // bloco com slot
-        $src = $this->compileComponentInline($src);   // inline
+        // 1) Componentes primeiro
+        $src = $this->compileComponentBlocks($src);
+        $src = $this->compileComponentInline($src);
 
         // 2) Diretivas de controle
         $src = $this->compileBalancedDirective($src, '@if',      'if');
@@ -113,17 +111,12 @@ final class TemplateEngine
         $src = preg_replace('/@endif\b/',       '<?php endif; ?>',       $src);
         $src = preg_replace('/@endforeach\b/',  '<?php endforeach; ?>',  $src);
 
-        // 3) {{ expr }} por último, SOMENTE fora de blocos PHP
+        // 3) {{ expr }} apenas fora de blocos PHP (funciona mesmo dentro de aspas do HTML)
         $src = $this->compileCurlyEchoNonPhp($src);
 
         return $src;
     }
 
-    /**
-     * Substitui {{ ... }} por <?= e() ?> apenas em segmentos NÃO-PHP,
-     * para funcionar inclusive dentro de aspas simples/dobras em HTML,
-     * sem quebrar literais/arrays dentro de código PHP.
-     */
     private function compileCurlyEchoNonPhp(string $src): string
     {
         $out = '';
@@ -131,13 +124,9 @@ final class TemplateEngine
             if ($isPhp) {
                 $out .= $chunk;
             } else {
-                $out .= preg_replace_callback(
-                    '/\{\{\s*(.+?)\s*\}\}/s',
-                    function ($m) {
-                        return '<?=' . ComponentEngine::class . '::e(' . $m[1] . ') ?>';
-                    },
-                    $chunk
-                );
+                $out .= preg_replace_callback('/\{\{\s*(.+?)\s*\}\}/s', function ($m) {
+                    return '<?=' . ComponentEngine::class . '::e(' . $m[1] . ') ?>';
+                }, $chunk);
             }
         }
         return $out;
@@ -188,7 +177,6 @@ final class TemplateEngine
             [$namePhp, $argsPhp, $headerEnd] = $this->parseComponentHeader($src, $pos);
             [$inner, $blockEnd] = $this->collectUntilMatchingEndcomponent($src, $headerEnd);
 
-            // Compila recursivamente o miolo (slot)
             $innerCompiled = $this->compile($inner);
 
             $out .= "<?php ob_start(); ?>";
@@ -273,6 +261,35 @@ final class TemplateEngine
             }
         }
         throw new RuntimeException('Unbalanced @component/@endcomponent');
+    }
+
+    /* ---------- Cache persistente ---------- */
+
+    private function ensureCompiled(string $viewPath, string $src): string
+    {
+        $dir = rtrim($this->cacheDir ?? '', "/\\");
+        if ($dir === '') {
+            throw new RuntimeException('cacheDir não configurado.');
+        }
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0777, true);
+        }
+
+        $key = sha1(realpath($viewPath) ?: $viewPath);
+        $compiledPath = $dir . DIRECTORY_SEPARATOR . $key . '.php';
+
+        $srcMtime = @filemtime($viewPath) ?: time();
+        $needRecompile = !is_file($compiledPath) || (@filemtime($compiledPath) ?: 0) < $srcMtime;
+
+        if ($needRecompile) {
+            $php = $this->compile($src);
+            $tmp = $compiledPath . '.' . getmypid() . '.tmp';
+            file_put_contents($tmp, $php, LOCK_EX);
+            @rename($tmp, $compiledPath);
+            @chmod($compiledPath, 0644);
+        }
+
+        return $compiledPath;
     }
 
     /* ---------- Includes isolados ---------- */

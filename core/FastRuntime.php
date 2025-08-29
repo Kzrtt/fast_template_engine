@@ -1,4 +1,5 @@
 <?php
+// core/FastRuntime.php
 final class FastRuntime
 {
     private static ?ComponentEngine $engine = null;
@@ -11,7 +12,7 @@ final class FastRuntime
     public static function engine(): ComponentEngine
     {
         if (!self::$engine) {
-            throw new RuntimeException('FastRuntime: engine não inicializado.');
+            throw new RuntimeException('FastRuntime not booted: engine is null');
         }
         return self::$engine;
     }
